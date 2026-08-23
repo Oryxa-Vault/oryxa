@@ -4,7 +4,7 @@
 //! client uses. Nothing here reaches into the runtime directly, so a command
 //! works the same against a local room and a server three time zones away.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 use clap::Args;
@@ -452,6 +452,8 @@ async fn follow(
 ) -> Result<()> {
     let mut printer = Printer::new(raw);
     let mut running: BTreeSet<String> = BTreeSet::new();
+    let mut pending_handoffs: BTreeSet<String> = BTreeSet::new();
+    let mut queued_reactions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut started = false;
 
     let stream = client.events(session, since).await?;
@@ -469,13 +471,111 @@ async fn follow(
             "turn.started" => {
                 running.insert(event.turn.clone());
                 started = true;
+                let data = event.data.as_ref();
+                let agent = data
+                    .and_then(|data| data["agent"].as_str())
+                    .unwrap_or(&event.actor);
+                for input in data
+                    .and_then(|data| data["inputs"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|input| input.as_str())
+                {
+                    if let Some(waiting) = queued_reactions.get_mut(input) {
+                        waiting.remove(agent);
+                    }
+                }
+                queued_reactions.retain(|_, waiting| !waiting.is_empty());
             }
-            "turn.finished" | "turn.failed" | "turn.cancelled" | "turn.empty" => {
+            "turn.finished" => {
                 running.remove(&event.turn);
-                if until_idle && started && running.is_empty() {
+                let routed = event
+                    .data
+                    .as_ref()
+                    .and_then(|data| data["route"]["agents"].as_array())
+                    .is_some_and(|agents| !agents.is_empty());
+                let invalid = event
+                    .data
+                    .as_ref()
+                    .and_then(|data| data["route_error"].as_str())
+                    .is_some_and(|error| !error.is_empty());
+                let user = event
+                    .data
+                    .as_ref()
+                    .and_then(|data| data["route"]["user"].as_bool())
+                    .unwrap_or(false);
+                if routed || user || invalid {
+                    pending_handoffs.insert(event.turn.clone());
+                }
+                if until_idle
+                    && started
+                    && running.is_empty()
+                    && pending_handoffs.is_empty()
+                    && queued_reactions.is_empty()
+                {
                     break;
                 }
             }
+            "turn.failed" | "turn.cancelled" | "turn.empty" => {
+                running.remove(&event.turn);
+                if until_idle
+                    && started
+                    && running.is_empty()
+                    && pending_handoffs.is_empty()
+                    && queued_reactions.is_empty()
+                {
+                    break;
+                }
+            }
+            "input.submitted" => {
+                let data = event.data.as_ref();
+                if let Some(cause) = data.and_then(|data| data["cause"].as_str()) {
+                    pending_handoffs.remove(cause);
+                    let wake = data
+                        .and_then(|data| data["wake"].as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|agent| agent.as_str().map(str::to_owned))
+                        .collect::<BTreeSet<_>>();
+                    if !wake.is_empty() {
+                        queued_reactions.insert(event.turn.clone(), wake);
+                    }
+                }
+            }
+            "reaction.rejected" => {
+                pending_handoffs.remove(&event.turn);
+                if until_idle
+                    && started
+                    && running.is_empty()
+                    && pending_handoffs.is_empty()
+                    && queued_reactions.is_empty()
+                {
+                    break;
+                }
+            }
+            "attention.requested" => {
+                pending_handoffs.remove(&event.turn);
+                if until_idle
+                    && started
+                    && running.is_empty()
+                    && pending_handoffs.is_empty()
+                    && queued_reactions.is_empty()
+                {
+                    break;
+                }
+            }
+            "input.withdrawn" => {
+                queued_reactions.remove(&event.turn);
+                if until_idle
+                    && started
+                    && running.is_empty()
+                    && pending_handoffs.is_empty()
+                    && queued_reactions.is_empty()
+                {
+                    break;
+                }
+            }
+            "session.closed" => break,
             _ => {}
         }
     }

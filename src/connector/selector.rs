@@ -47,6 +47,27 @@ pub fn select_first(data: &Value, paths: &[String]) -> Vec<String> {
     Vec::new()
 }
 
+/// The nodes a path names, without flattening: an array stays one node so it
+/// can travel through shared context as a single JSON value.
+pub fn select_nodes(data: &Value, path: &str) -> Vec<Value> {
+    let steps = parse_path(path);
+    if steps.is_empty() {
+        return vec![data.clone()];
+    }
+    let mut current = vec![data];
+    for step in &steps {
+        let mut next = Vec::new();
+        for node in current {
+            next.extend(apply(node, step));
+        }
+        if next.is_empty() {
+            return Vec::new();
+        }
+        current = next;
+    }
+    current.into_iter().cloned().collect()
+}
+
 pub fn truthy(data: &Value, path: &str) -> bool {
     !path.is_empty()
         && select(data, path).into_iter().any(|value| {

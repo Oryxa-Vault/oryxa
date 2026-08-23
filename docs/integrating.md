@@ -194,12 +194,14 @@ One long-lived subprocess and one ACP session belong to each room-agent lane, so
 turns stay ordered within an agent while separate agents run in parallel, and a
 room comes back after a restart rather than starting the conversation again.
 
-**Why the command is in a file, and can never be in a registration.** Oryxa
-registers connectors over HTTP at `POST /v1/agents`, so a spec is something a
-caller supplies at runtime. A spec that could name a command to run would make
-that endpoint remote code execution behind one shared token. `acp` is therefore
-accepted only from files an operator loaded — `--allow-private-agents` does not
-change it.
+**Why the command is trusted locally, and can never be in a registration.**
+Oryxa registers connectors over HTTP at `POST /v1/agents`, so a spec is
+something a caller supplies at runtime. A spec that could name a command to run
+would make that endpoint remote code execution behind one shared token. `acp`
+is therefore accepted only from files an operator loaded or connector
+definitions compiled into the installed binary — `--allow-private-agents` does
+not change it. Built-in discovery checks the command on `PATH` without running
+it; files load afterward and may override the built-in by name.
 
 **Say what the agent is sent.** An HTTP connector decides that in its request
 body; an ACP one has no body, so it says it in `acp.prompt`. Without it the
@@ -571,6 +573,39 @@ Silence is the hardest thing to debug here — nothing errors and the connector
 looks fine — so `wake` is the counterpart to `check`: one tells you an agent can
 be reached, the other whether it would ever be asked.
 
+### Agent handoffs
+
+An agent can explicitly hand the room to one or more other agents. This is
+opt-in because ordinary answer text must never accidentally become control:
+
+```yaml
+capabilities: [agent_routing]
+```
+
+The connector's prompt must teach the agent to end with exactly one routing
+line. Only the final non-empty line is read; names elsewhere remain prose.
+
+```text
+NEXT: @reviewer
+NEXT: @reviewer @security @user
+NEXT: @user
+NEXT: none
+```
+
+Names resolve against the room roster and may use the same unambiguous short
+forms as human mentions. One unknown, ambiguous or self target rejects the
+whole handoff rather than running a partial plan. Repeated names are deduped.
+
+`@user` records a human-attention request. Alongside agents it is non-blocking:
+the named lanes start and the person is notified. `NEXT: none` ends the chain.
+Agent conversations stop after eight automatic hops, remain subject to the
+normal room and server turn budgets, and can be cancelled like any other turn.
+
+Each handoff is an ordinary, targeted `input.submitted` event carrying its run,
+hop and cause turn. That is what makes restart recovery and duplicate delivery
+safe. The raw answer, including its `NEXT:` line, remains in the append-only log;
+shared-context extraction omits the control line.
+
 ### Capabilities
 
 Declare only what is true. Oryxa adapts rather than assuming.
@@ -580,6 +615,7 @@ Declare only what is true. Oryxa adapts rather than assuming.
 | `stream` | the turn is delivered whole when it completes |
 | `multi_turn` | each turn starts fresh |
 | `cancel` | a running turn plays out; the UI says so instead of offering a dead button |
+| `agent_routing` | a final `NEXT:` line remains ordinary answer text and wakes nobody |
 
 Nothing is required except `turn`. An agent with only that still works — it is
 just one-shot.

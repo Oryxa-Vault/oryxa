@@ -71,10 +71,12 @@ git clone https://github.com/Oryxa-Vault/oryxa && cd oryxa
 cargo build --bins
 ```
 
-**Do this even if `oryxa` is already installed.** Connectors are *files*, and
-`oryxa` reads `./connectors` — an installed binary run anywhere else reads
-`~/.config/oryxa/connectors` instead and sees none of the examples. An empty
-agent list means you are in the wrong directory, not that anything is broken.
+**Do this even if `oryxa` is already installed.** The installed binary discovers
+the shipped local ACP connectors whose executable is on `PATH`, but HTTP
+examples and custom connectors are still *files*. In a clone, `oryxa` reads
+`./connectors`; elsewhere the room view reads `~/.config/oryxa/connectors`.
+`oryxa agents` distinguishes built-ins, file overrides, and shipped agents whose
+executable was not found.
 
 **Step 3.** Start the stand-in agent, then the server.
 
@@ -89,8 +91,9 @@ agent list means you are in the wrong directory, not that anything is broken.
 curl -s localhost:8080/v1/agents | head -c 200
 ```
 
-Expect JSON listing connectors. Connection refused means the server is not up —
-read its output before continuing.
+Expect JSON listing connectors, including any available discovered ACP agents.
+Connection refused means the server is not up — read its output before
+continuing.
 
 **Step 4.** Confirm a turn works end to end.
 
@@ -253,7 +256,7 @@ them, `oryxa approve <room>` answers them from a script, and any other client
 can use the interaction list and resolve endpoints. Cancelling a turn cancels
 its unresolved request; nothing is silently approved.
 
-> **Stop and ask the user before you run this.** Both shipped agents can
+> **Stop and ask the user before you run this.** The shipped coding agents can
 > **write inside their working directory**, and anyone who can reach the room
 > can make them act. Ask which checkout to point at, and recommend one they can
 > throw away. Do not point it at the repository they are currently working in
@@ -343,7 +346,7 @@ src/api/            HTTP surface
 src/sharedctx/      shared context
 src/acp_server.rs   Oryxa as an ACP agent, so an editor is a seat in the room
 install.sh          the one-URL installer, published to oryxa.in
-web/index.html      the browser viewer, embedded into the binary
+web/src/            the React viewer source; web/dist/index.html is embedded
 connectors/         connector files, loaded at startup
 openapi.yaml        the HTTP contract, tested against the router
 ```

@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod commands;
+pub mod launcher;
 pub mod paths;
 pub mod printer;
 pub mod rooms;

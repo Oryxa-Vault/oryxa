@@ -131,11 +131,13 @@ A coding agent is a local process this repository starts, which makes it the
 most sensitive thing here. Four properties hold it together, and all four are
 deliberate.
 
-**What may run comes only from a local file.** An ACP connector names a command,
-and connectors are registrable over HTTP at `POST /v1/agents` — so a registered
-spec that could name a command would make that endpoint remote code execution
-behind one shared token. It cannot: `acp` is accepted only from files an
-operator loaded, and `--allow-private-agents` does not change it.
+**What may run comes only from a trusted local source.** An ACP connector names
+a command, and connectors are registrable over HTTP at `POST /v1/agents` — so a
+registered spec that could name a command would make that endpoint remote code
+execution behind one shared token. It cannot: `acp` is accepted only from files
+an operator loaded or connector definitions compiled into the installed binary,
+and `--allow-private-agents` does not change it. Built-in discovery only checks
+whether the declared executable exists; it never launches it.
 
 **There is no port to reach.** The agent is a child process on a pipe, not a
 service, so nothing on the network can talk to it except through a room. The

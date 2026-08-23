@@ -38,6 +38,8 @@ struct Data {
     value: String,
     #[serde(default)]
     group: String,
+    #[serde(default)]
+    agents: Vec<String>,
 }
 
 /// A turn that worked and said nothing.
@@ -144,6 +146,34 @@ impl Printer {
             "turn.cancelled" => {
                 self.end_line();
                 self.line(format_args!("  {} cancelled", event.actor));
+            }
+            "attention.requested" => {
+                self.end_line();
+                let alongside = if data.agents.is_empty() {
+                    String::new()
+                } else {
+                    format!(" while {} continue", data.agents.join(", "))
+                };
+                self.line(format_args!(
+                    "  {} requested the person{}",
+                    event.actor, alongside
+                ));
+            }
+            "reaction.rejected" => {
+                self.end_line();
+                self.line(format_args!(
+                    "  {} handoff stopped: {}",
+                    event.actor, data.error
+                ));
+            }
+            "reaction.completed" => {
+                if self.raw {
+                    self.end_line();
+                    self.line(format_args!(
+                        "  {} ended the agent conversation",
+                        event.actor
+                    ));
+                }
             }
             "interaction.requested" => {
                 self.end_line();

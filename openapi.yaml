@@ -43,6 +43,8 @@ tags:
     description: Connectors — how Oryxa reaches an agent.
   - name: sessions
     description: Rooms.
+  - name: workspaces
+    description: Local project directories used by rooms and coding-agent lanes.
   - name: context
     description: What a room holds, beside its transcript.
   - name: log
@@ -63,6 +65,37 @@ paths:
               schema:
                 type: object
                 properties: { status: { type: string, const: ok } }
+
+  /v1/workspaces/pick:
+    post:
+      tags: [workspaces]
+      summary: Open the server machine's native project-folder picker.
+      description: |
+        Opens an operating-system folder dialog on the machine running Oryxa.
+        A cancelled dialog returns `path: null`. Desktop-less or unsupported
+        servers return 501, so clients should retain a manual path fallback.
+      parameters:
+        - in: header
+          name: X-Oryxa-UI
+          required: true
+          schema: { type: string, const: native-picker }
+          description: Deliberate viewer-only header that prevents simple cross-origin form posts from opening a host dialog.
+      responses:
+        "200":
+          description: A canonical local directory was selected, or the dialog was cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path]
+                properties:
+                  path: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "501":
+          description: This server cannot open a native folder picker.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /v1/agents:
     get:
@@ -813,6 +846,7 @@ components:
         id: { type: string }
         seq: { type: integer, description: Position in the room's inbox. }
         author: { type: string }
+        source: { type: string, description: "`reaction` for an event-driven agent handoff." }
         text: { type: string }
         to: { type: array, items: { type: string } }
         wake:
@@ -824,6 +858,9 @@ components:
           description: |
             Why they were woken — `addressed`, `mentioned`, `named`,
             `interest: budget`, `for arsh`, `chatter`, `open to the room`.
+        run: { type: string, description: "Bounded agent-conversation run, when this is a routed handoff." }
+        cause: { type: string, description: "Turn whose final `NEXT:` line caused this input." }
+        hop: { type: integer, description: "Position in the bounded agent conversation." }
         withdrawn: { type: boolean }
         state: { type: string, description: Always `queued`. Kept for older clients. }
         group: { type: string, description: Equals `id`. Kept for older clients. }
@@ -928,6 +965,7 @@ components:
             `turn.started` · `turn.finished` · `turn.failed` · `turn.cancelled` ·
             `turn.empty` — succeeded and said nothing, with the connector's own
             selectors attached ·
+            `attention.requested` · `reaction.completed` · `reaction.rejected` ·
             `interaction.requested` · `interaction.resolution_requested` ·
             `interaction.resolved` · `interaction.cancel_requested` ·
             `output.part` · `context.appended` · `context.set` ·
@@ -939,4 +977,6 @@ components:
           description: |
             Shape depends on `kind`. `turn.started` carries a `context` digest —
             the room version, which bindings the template read, what they cost in
-            characters, and how much was left out.
+            characters, and how much was left out. For a connector declaring
+            `agent_routing`, `turn.finished` may carry the parsed final `NEXT:`
+            directive. The original output remains unchanged in `output.part`.

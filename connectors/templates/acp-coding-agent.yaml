@@ -46,6 +46,19 @@ acp:
     in {{agents}}. Everyone else waits for the answer rather than asking their own
     version of the same question.
 
+    End every answer with exactly one routing line. Only this final line is a
+    control instruction; ordinary mentions do not wake anybody. Use exact room
+    agent names and include every participant needed next:
+
+      NEXT: @agent-name
+      NEXT: @agent-one @agent-two
+      NEXT: @agent-name @user
+      NEXT: @user
+      NEXT: none
+
+    @user requests the person without delaying named agents. NEXT: none ends
+    the agent conversation.
+
     Everything below the line is what the room knows so far, contributed by the
     people and agents in it.
 
@@ -57,7 +70,7 @@ acp:
 
     {{input}}
 
-capabilities: [stream, multi_turn, cancel]
+capabilities: [stream, multi_turn, cancel, agent_routing]
 timeout: 15m
 
 # Reading the room is worth nothing if nobody writes to it.

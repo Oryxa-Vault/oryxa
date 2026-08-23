@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     convert::Infallible,
+    path::PathBuf,
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
@@ -70,6 +71,7 @@ pub async fn restore_agents(
 
 const SESSION_HEADER: &str = "x-oryxa-session";
 const ADMIN_HEADER: &str = "x-oryxa-admin";
+const UI_HEADER: &str = "x-oryxa-ui";
 const TOKEN_COOKIE: &str = "oryxa_token";
 
 struct ApiJson<T>(T);
@@ -155,7 +157,11 @@ impl AppState {
         Ok(())
     }
 
-    fn charge(&self, room: &str, turns: usize) {
+    pub(crate) fn admits_reaction(&self, room: &str) -> bool {
+        self.admit(room).is_ok()
+    }
+
+    pub(crate) fn charge(&self, room: &str, turns: usize) {
         if let Some(limiter) = &self.room_turns {
             limiter.charge(room, turns);
         }
@@ -227,6 +233,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/agents", post(register_agent).get(list_agents))
         .route("/v1/agents/{name}", get(get_agent).delete(delete_agent))
         .route("/v1/agents/{name}/check", post(check_agent))
+        .route("/v1/workspaces/pick", post(pick_workspace))
         .route("/v1/sessions", post(create_session).get(list_sessions))
         .route("/v1/sessions/{id}", get(get_session))
         .route("/v1/sessions/{id}/join", post(join_room))
@@ -257,8 +264,115 @@ async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
 
+async fn pick_workspace(headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    if headers.get(UI_HEADER).and_then(|value| value.to_str().ok()) != Some("native-picker") {
+        return Err(ApiError::bad_request(
+            "native workspace picker requires the Oryxa viewer header",
+        ));
+    }
+    let initial = std::env::var("ORYXA_WORKSPACE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let selected = native_pick_workspace(&initial)
+        .await
+        .map_err(|error| ApiError::new(StatusCode::NOT_IMPLEMENTED, error))?;
+    let Some(selected) = selected else {
+        return Ok(Json(json!({"path": null})));
+    };
+    let selected = std::fs::canonicalize(selected).map_err(|_| {
+        ApiError::bad_request("selected workspace is not an existing local directory")
+    })?;
+    if !selected.is_dir() {
+        return Err(ApiError::bad_request(
+            "selected workspace is not an existing local directory",
+        ));
+    }
+    Ok(Json(json!({"path": selected.to_string_lossy()})))
+}
+
+#[cfg(target_os = "macos")]
+async fn native_pick_workspace(initial: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    let script = r#"on run argv
+set startPath to item 1 of argv
+set pickedFolder to choose folder with prompt "Choose an Oryxa project workspace" default location (POSIX file startPath)
+return POSIX path of pickedFolder
+end run"#;
+    let output = tokio::process::Command::new("osascript")
+        .args(["-e", script, "--"])
+        .arg(initial)
+        .output()
+        .await
+        .map_err(|error| format!("native folder picker is unavailable: {error}"))?;
+    if output.status.success() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        return Ok((!path.is_empty()).then(|| PathBuf::from(path)));
+    }
+    let error = String::from_utf8_lossy(&output.stderr);
+    if error.contains("User canceled") || error.contains("(-128)") {
+        return Ok(None);
+    }
+    Err(format!("native folder picker failed: {}", error.trim()))
+}
+
+#[cfg(target_os = "linux")]
+async fn native_pick_workspace(initial: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    let output = tokio::process::Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--title=Choose an Oryxa project workspace",
+            "--filename",
+        ])
+        .arg(initial)
+        .output()
+        .await
+        .map_err(|error| format!("native folder picker is unavailable: {error}"))?;
+    if output.status.success() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        return Ok((!path.is_empty()).then(|| PathBuf::from(path)));
+    }
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    Err(format!(
+        "native folder picker failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
+}
+
+#[cfg(target_os = "windows")]
+async fn native_pick_workspace(initial: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    let script = r#"Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'Choose an Oryxa project workspace'
+$dialog.SelectedPath = $args[0]
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.SelectedPath }"#;
+    let output = tokio::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .arg(initial)
+        .output()
+        .await
+        .map_err(|error| format!("native folder picker is unavailable: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "native folder picker failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+async fn native_pick_workspace(_initial: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    Err("native folder picker is unavailable on this platform".into())
+}
+
 async fn viewer() -> Html<&'static str> {
-    Html(include_str!("../../web/index.html"))
+    Html(include_str!("../../web/dist/index.html"))
 }
 
 async fn require_auth(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -1089,6 +1203,9 @@ impl ApiError {
             }
             error @ (SessionError::Closed | SessionError::Context(ContextError::WrongKind(_))) => {
                 Self::new(StatusCode::CONFLICT, error.to_string())
+            }
+            SessionError::Context(ContextError::TooLarge { .. }) => {
+                Self::new(StatusCode::PAYLOAD_TOO_LARGE, error.to_string())
             }
             SessionError::Context(ContextError::NotFound(_)) => {
                 Self::new(StatusCode::NOT_FOUND, error.to_string())

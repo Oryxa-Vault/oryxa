@@ -75,9 +75,82 @@ jobs:
       # load_dir validates every file in the directory, so listing the agents
       # in one is enough to prove they all parse: a malformed file fails the
       # load and takes the command with it.
+      #
+      # (The room view this binary embeds is checked in the `viewer` job.)
       - name: every shipped connector and template parses
         run: |
           for dir in connectors connectors/templates; do
             echo "  $dir"
             cargo +stable run --locked --quiet --bin oryxa -- agents --connectors "$dir"
           done
+
+  # The room view is compiled into the binary with include_str!, so the built
+  # file is committed rather than produced at release time. That is deliberate:
+  # `cargo install oryxa` has to work on a machine with no Node on it, and a
+  # build.rs that shells out to webpack would make a frontend toolchain a hard
+  # dependency of every install, including the ones that never touch the UI.
+  #
+  # The cost of committing a build output is that it drifts from its source the
+  # first time somebody edits one and forgets the other, and nothing complains
+  # until a user reports a viewer that does not match the code. So this rebuilds
+  # it and fails if the result differs by a byte. The build is deterministic —
+  # same lockfile and same Node in, same file out — which is what makes the
+  # check meaningful rather than flaky.
+  viewer:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Node version is pinned in web/.nvmrc rather than here, so a
+      # developer rebuilding locally and this job agree by construction. If they
+      # ever disagree the check fails, which is the right failure: it means the
+      # committed file cannot be reproduced.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install the viewer's dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Types
+        working-directory: web
+        run: npm run typecheck
+
+      # Tracked first, and separately. `git diff` says nothing about a file that
+      # was never added, so checking only the diff would pass silently in the
+      # one case this job exists to catch — the build output missing from the
+      # repository entirely, which is what breaks `cargo install` and every
+      # release build.
+      - name: The room view is committed
+        working-directory: web
+        run: |
+          git ls-files --error-unmatch dist/index.html >/dev/null 2>&1 || {
+            echo "web/dist/index.html is not tracked by git."
+            echo
+            echo "src/api/mod.rs embeds it with include_str!, so a checkout"
+            echo "without it cannot compile — no clone, no cargo install, and"
+            echo "no release build. Add it:"
+            echo
+            echo "    git add -f web/dist/index.html"
+            exit 1
+          }
+
+      - name: The committed room view is what its source builds
+        working-directory: web
+        run: |
+          npm run build
+          if ! git diff --quiet -- dist/index.html; then
+            echo "web/dist/index.html is not what web/src/ builds."
+            echo
+            echo "Rebuild it and commit the result:"
+            echo
+            echo "    npm --prefix web ci && npm --prefix web run build"
+            echo
+            git diff --stat -- dist/index.html
+            exit 1
+          fi
+          echo "the committed room view matches web/src/"

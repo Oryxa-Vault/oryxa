@@ -20,6 +20,22 @@ use super::{
 const OPEN_LIMIT: usize = 1 << 20;
 const JSON_LIMIT: usize = 32 << 20;
 const STREAM_ITEM_LIMIT: usize = 8 << 20;
+const ERROR_LIMIT: usize = 64 << 10;
+
+/// Read a response body while it is still arriving, so a broken or hostile
+/// agent cannot spend the server's memory before the size check runs. The
+/// streaming readers cap per line; this caps the whole body.
+async fn read_capped(response: Response, limit: usize, what: &str) -> Result<Vec<u8>> {
+    let mut stream = response.bytes_stream();
+    let mut buffer = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        buffer.extend_from_slice(&chunk?);
+        if buffer.len() > limit {
+            bail!("{what} exceeded {limit} bytes");
+        }
+    }
+    Ok(buffer)
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Part {
@@ -75,10 +91,7 @@ impl Executor {
         };
         let response = self.send(spec, step, context).await?;
         let status = response.status();
-        let bytes = response.bytes().await.context("read open response")?;
-        if bytes.len() > OPEN_LIMIT {
-            bail!("open response exceeded {OPEN_LIMIT} bytes");
-        }
+        let bytes = read_capped(response, OPEN_LIMIT, "open response").await?;
         if !status.is_success() {
             bail!("open returned {status}: {}", snippet(&bytes));
         }
@@ -119,7 +132,9 @@ impl Executor {
         let response = self.send(spec, &spec.turn, context).await?;
         let status = response.status();
         if !status.is_success() {
-            let bytes = response.bytes().await.unwrap_or_default();
+            let bytes = read_capped(response, ERROR_LIMIT, "error response")
+                .await
+                .unwrap_or_default();
             bail!("agent returned {status}: {}", snippet(&bytes));
         }
 
@@ -313,12 +328,7 @@ impl Executor {
                     .into(),
             );
         }
-        if spec
-            .turn
-            .response
-            .as_ref()
-            .is_none_or(|response| response.format.is_empty())
-        {
+        if warns_about_response_format(spec) {
             result.warnings.push(
                 "no response.format set; defaulting to json (set sse or ndjson if the agent streams)"
                     .into(),
@@ -335,6 +345,15 @@ impl Executor {
         self.close(spec, &context).await;
         result
     }
+}
+
+fn warns_about_response_format(spec: &Spec) -> bool {
+    !spec.is_acp()
+        && spec
+            .turn
+            .response
+            .as_ref()
+            .is_none_or(|response| response.format.is_empty())
 }
 
 /// Build a no-redirect client whose DNS result is both checked and pinned.
@@ -420,7 +439,14 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         || segments[0] & 0xfe00 == 0xfc00
         || segments[0] & 0xffc0 == 0xfe80
         || segments[0] & 0xffc0 == 0xfec0
-        || (segments[0] == 0x2001 && segments[1] == 0x0db8))
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        // Transition mechanisms that embed an IPv4 address: 6to4 (2002::/16,
+        // RFC 7526 deprecated it but relays still exist), Teredo (2001::/32)
+        // and NAT64's well-known prefix (64:ff9b::/96). The embedded address
+        // can name a non-public target while the outer address looks public.
+        || segments[0] == 0x2002
+        || (segments[0] == 0x2001 && segments[1] == 0x0000)
+        || (segments[0] == 0x0064 && segments[1] == 0xff9b))
 }
 
 async fn read_json(
@@ -428,10 +454,7 @@ async fn read_json(
     response_spec: Option<&ResponseSpec>,
     emit: &mut impl FnMut(Part),
 ) -> Result<()> {
-    let bytes = response.bytes().await?;
-    if bytes.len() > JSON_LIMIT {
-        bail!("agent response exceeded {JSON_LIMIT} bytes");
-    }
+    let bytes = read_capped(response, JSON_LIMIT, "agent response").await?;
     if !bytes.iter().any(|byte| !byte.is_ascii_whitespace()) {
         return Ok(());
     }
@@ -622,7 +645,14 @@ fn truncate(input: &str, length: usize) -> String {
     if input.len() <= length {
         input.to_owned()
     } else {
-        format!("{}…", &input[..length])
+        // Byte offsets land inside multi-byte characters for any non-ASCII
+        // answer — emoji, CJK — and slicing there panics. Walk back to a
+        // character boundary instead of trusting the count.
+        let mut end = length;
+        while end > 0 && !input.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &input[..end])
     }
 }
 
@@ -632,6 +662,11 @@ fn doubled(input: &str) -> Option<&str> {
         return None;
     }
     let half = input.len() / 2;
+    // A genuinely doubled string always splits cleanly at its midpoint, so a
+    // midpoint inside a character means it is not doubled — not a crash.
+    if !input.is_char_boundary(half) {
+        return None;
+    }
     (input[..half] == input[half..]).then_some(&input[..half])
 }
 
@@ -686,6 +721,22 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn response_format_warning_only_applies_to_http() {
+        let http = spec("http://example.com".into(), "/run", "", "$.output");
+        assert!(warns_about_response_format(&http));
+
+        let mut acp = http;
+        acp.acp = Some(super::super::AcpSpec {
+            command: "agent".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: "/tmp".into(),
+            prompt: String::new(),
+        });
+        assert!(!warns_about_response_format(&acp));
+    }
 
     async fn test_server() -> String {
         async fn open() -> Json<Value> {
@@ -842,6 +893,10 @@ mod tests {
             "fe80::1",
             "2001:db8::1",
             "::ffff:127.0.0.1",
+            // Transition mechanisms carrying an embedded IPv4 address.
+            "2002:7f00:1::",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "64:ff9b::7f00:1",
         ] {
             assert!(
                 ensure_public(address.parse().unwrap()).is_err(),
@@ -851,5 +906,44 @@ mod tests {
         for address in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
             assert!(ensure_public(address.parse().unwrap()).is_ok(), "{address}");
         }
+    }
+
+    /// Answers are agent-chosen text, and much of the world's text is wider
+    /// than one byte per character. Slicing at a byte count that lands inside
+    /// an emoji or a CJK character used to panic the whole turn.
+    #[test]
+    fn truncation_and_doubling_survive_multibyte_answers() {
+        let answer = format!("a{}", "😀".repeat(100));
+        let cut = truncate(&answer, 300);
+        assert!(cut.ends_with('…'));
+        assert!(answer.starts_with(cut.trim_end_matches('…')));
+
+        // Even byte length whose midpoint falls inside a character: not a
+        // doubling, and no reason to crash looking for one.
+        assert_eq!(doubled(&"😀".repeat(5)), None);
+        // A genuine doubling of wide characters still reads as one.
+        assert_eq!(doubled("日本語です日本語です"), Some("日本語です"));
+    }
+
+    #[tokio::test]
+    async fn oversized_json_body_is_rejected_while_arriving() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let payload = vec![0u8; JSON_LIMIT + 1];
+        let router = Router::new().route(
+            "/huge",
+            post(move || async move { ([("content-type", "application/json")], payload) }),
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let error = Executor::new()
+            .turn(
+                &spec(format!("http://{address}"), "/huge", "json", "$.output"),
+                &RenderContext::default(),
+                |_| {},
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("exceeded"));
     }
 }

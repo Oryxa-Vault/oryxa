@@ -8,6 +8,13 @@ use thiserror::Error;
 
 pub const MAX_ITEMS_PER_ENTRY: usize = 20;
 
+/// Per-write size bounds. Rendering is bounded by item count, but one huge
+/// item or value would still ride into every agent's prompt on every turn,
+/// for the life of the room — the log is append-only, so there is no taking
+/// it back. Rejected at the store, which is the one door every writer uses.
+pub const MAX_ITEM_CHARS: usize = 16 << 10;
+pub const MAX_VALUE_CHARS: usize = 64 << 10;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -66,6 +73,15 @@ pub enum ContextError {
         version: i64,
         by: String,
     },
+    #[error(
+        "{written} chars exceeds the {limit}-char limit for {kind} {key:?}; write less or split the key"
+    )]
+    TooLarge {
+        key: String,
+        kind: &'static str,
+        written: usize,
+        limit: usize,
+    },
 }
 
 #[derive(Default)]
@@ -86,6 +102,14 @@ impl Store {
         seq: i64,
         at: DateTime<Utc>,
     ) -> Result<Entry, ContextError> {
+        if text.chars().count() > MAX_ITEM_CHARS {
+            return Err(ContextError::TooLarge {
+                key: key.to_owned(),
+                kind: "item",
+                written: text.chars().count(),
+                limit: MAX_ITEM_CHARS,
+            });
+        }
         let mut entries = self.entries.write().expect("shared context poisoned");
         let entry = entries.entry(key.to_owned()).or_insert_with(|| Entry {
             key: key.to_owned(),
@@ -131,6 +155,14 @@ impl Store {
                     by: entry.by.clone(),
                 });
             }
+            if value.chars().count() > MAX_VALUE_CHARS {
+                return Err(ContextError::TooLarge {
+                    key: key.to_owned(),
+                    kind: "value",
+                    written: value.chars().count(),
+                    limit: MAX_VALUE_CHARS,
+                });
+            }
             entry.value = value.to_owned();
             entry.version = seq;
             entry.by = by.to_owned();
@@ -142,6 +174,14 @@ impl Store {
                 current: String::new(),
                 version: 0,
                 by: String::new(),
+            });
+        }
+        if value.chars().count() > MAX_VALUE_CHARS {
+            return Err(ContextError::TooLarge {
+                key: key.to_owned(),
+                kind: "value",
+                written: value.chars().count(),
+                limit: MAX_VALUE_CHARS,
             });
         }
         let entry = Entry {
@@ -353,5 +393,35 @@ mod tests {
         assert_eq!(entry.items.len(), MAX_ITEMS_PER_ENTRY + 4);
         assert!(render_entry(&entry).contains("4 earlier items not shown"));
         assert_eq!(elided(&[entry]), 4);
+    }
+
+    /// One oversized write would ride into every agent's prompt on every turn
+    /// for the life of the room, and the log is append-only — so the store is
+    /// where the bound lives, not the renderer.
+    #[test]
+    fn oversized_writes_are_rejected_at_the_store() {
+        let store = Store::new();
+        let big_item = "x".repeat(MAX_ITEM_CHARS + 1);
+        let error = store
+            .append("findings", "a", &big_item, 1, Utc::now())
+            .unwrap_err();
+        assert!(error.to_string().contains("limit for item"), "{error}");
+        assert!(store.get("findings").is_none(), "nothing is written");
+
+        let exact_item = "x".repeat(MAX_ITEM_CHARS);
+        store
+            .append("findings", "a", &exact_item, 1, Utc::now())
+            .unwrap();
+
+        let big_value = "y".repeat(MAX_VALUE_CHARS + 1);
+        let error = store.set("plan", "a", &big_value, -1, 2).unwrap_err();
+        assert!(error.to_string().contains("limit for value"), "{error}");
+
+        // A huge write to an append key names the kind clash, not the size.
+        let error = store.set("findings", "a", &big_value, -1, 3).unwrap_err();
+        assert!(matches!(error, ContextError::WrongKind(_)));
+
+        let exact_value = "y".repeat(MAX_VALUE_CHARS);
+        store.set("plan", "a", &exact_value, -1, 4).unwrap();
     }
 }

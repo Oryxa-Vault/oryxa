@@ -4,32 +4,52 @@
 curl -fsSL https://oryxa.in/install.sh | sh
 ```
 
-One binary, for the room view and for scripts. It goes in `~/.local/bin`, is
+One binary, for the browser viewer, terminal room view, and scripts. It goes in `~/.local/bin`, is
 checked against the published checksums before it is installed, and asks for no
 privileges. From a clone: `cargo install --path . --bin oryxa`.
 
-> Connectors are files. Every command reads `./connectors` unless you say
-> otherwise, so an installed binary run somewhere else reports no agents — point
-> `--connectors` at your directory, or keep them in `~/.config/oryxa/connectors`,
-> which is where the room view looks when there is no `./connectors` beside you.
+> The binary discovers its shipped local ACP connectors when their executable is
+> on `PATH`; it does not run them during discovery. Every command then reads
+> `./connectors` unless you say otherwise. Files there, in the directory passed
+> to `--connectors`, or in `~/.config/oryxa/connectors` for the room view extend
+> the catalog and override a built-in with the same name.
 
 `oryxa help` prints all of this. `oryxa <command> --help` prints one command's
 own flags.
 
-## The room view
+## The browser viewer
 
 ```bash
 oryxa
 ```
 
-The first run opens on a welcome screen: the keys, and what a room can do to
-the machine it is running on. It is shown once and then not again — a splash
-that reappears every launch is one people learn to dismiss without reading,
-which would defeat the half of it that matters. `oryxa --welcome` brings it
-back.
+No command starts a durable local runtime when needed and opens the embedded
+viewer in your default browser. The CLI stays in the foreground while it owns
+that runtime; press Ctrl-C to stop it. Refreshing or reopening the tab reconnects
+to the same process, including the room you last had selected. Running `oryxa`
+again while a runtime is already available opens it without starting a second
+server.
 
-No command, and you are in the rooms. It follows the live stream, so you watch
-several agents answer at once rather than reading it back afterwards.
+The local runtime uses an append-only file under
+`~/Library/Application Support/Oryxa` on macOS and `~/.local/share/oryxa`
+elsewhere, so rooms survive stopping and restarting the command. It binds to
+loopback and has no token because it belongs to one person on one machine;
+`--server` opens the browser against a running server instead.
+
+`--workspace DIR` selects the initial project in the browser. Without it, new
+rooms use the viewer's last selected project or the directory where the local
+runtime was started.
+
+## The terminal room view
+
+```bash
+oryxa --terminal
+```
+
+The terminal view follows the same live room API. Its first run opens on a
+welcome screen: the keys, and what a room can do to the machine it is running
+on. It is shown once and then not again; `oryxa --terminal --welcome` brings it
+back.
 
 **Rooms opened here work in the directory you ran it in**, and the coding agents
 in them read and write there as local processes. The welcome screen and the
@@ -37,12 +57,8 @@ agent-choosing screen both name it before anything is opened, and `--workspace`
 points somewhere else. Attached to somebody else's server the directory is
 theirs, so nothing local is assumed.
 
-**With no server running it starts one**, in-process, against an append-only
-file under `~/Library/Application Support/Oryxa` on macOS and
-`~/.local/share/oryxa` elsewhere. Rooms survive quitting it. The runtime is
-bound to loopback and has no token, because it belongs to one person on one
-machine; `--server` attaches to a real one instead and then nothing local is
-started.
+With no server running, the terminal view uses the same durable in-process
+runtime as the browser launcher. `--server` attaches it to a running server.
 
 | | |
 |---|---|
@@ -156,8 +172,8 @@ anonymous fact is not.
 Read files, so they work before anything is running.
 
 ```
-oryxa agents                list configured connectors
-oryxa which <agent>         where a connector points, and which file said so
+oryxa agents                list discovered and configured connectors
+oryxa which <agent>         where a connector points, and its source
 oryxa check <agent>         probe an agent with a real turn
 oryxa wake "a message"      who would answer it, and why
 ```
@@ -165,6 +181,10 @@ oryxa wake "a message"      who would answer it, and why
 `oryxa which` exists because `base` is templated — the same connector resolves
 differently on a machine and in a container, and *"it works in my shell but not
 in the server"* is otherwise a confusing afternoon:
+
+For shipped ACP connectors, `oryxa agents` also reports a built-in that was not
+discovered and the executable missing from `PATH`. Discovery never launches the
+command or tests credentials; `oryxa check` is the explicit real-turn probe.
 
 ```
   langgraph
@@ -257,7 +277,8 @@ What each of these is for: [running.md](running.md).
 ## Express
 
 ```bash
-oryxa -e                 # the room view, with its own runtime
+oryxa -e                 # the browser viewer, with its own runtime
+oryxa --terminal -e      # the terminal view, with its own runtime
 oryxa serve --express
 oryxa acp --express      # the editor seat
 ```
@@ -288,9 +309,9 @@ interaction.resolution_requested actor=express    allow
 interaction.resolved             actor=express    allow
 ```
 
-The room view shows **⚡ express** in the header for as long as it is on, and
-`serve` says so in its startup banner. A mode this consequential should never be
-something you have to remember you turned on.
+The terminal view shows **⚡ express** in the header for as long as it is on;
+the browser launcher and `serve` say so in their startup output. A mode this
+consequential should never be something you have to remember you turned on.
 
 ## Installing
 

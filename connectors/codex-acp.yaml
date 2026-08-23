@@ -80,6 +80,20 @@ acp:
     in {{agents}}. Everyone else waits for the answer rather than asking their own
     version of the same question.
 
+    End every answer with exactly one routing line. This is the only line the
+    room treats as control; mentions in ordinary prose do not wake anybody.
+    Use the exact connected-agent names shown above, and name as many as need to
+    act next:
+
+      NEXT: @agent-name
+      NEXT: @agent-one @agent-two
+      NEXT: @agent-name @user
+      NEXT: @user
+      NEXT: none
+
+    @user requests the person. Combined with agent names it alerts the person
+    without delaying those agents. NEXT: none ends the agent conversation.
+
     Everything below the line is what the room knows so far, contributed by the
     people and agents in it.
 
@@ -91,7 +105,7 @@ acp:
 
     {{input}}
 
-capabilities: [stream, multi_turn, cancel]
+capabilities: [stream, multi_turn, cancel, agent_routing]
 interests: [repo, codebase, bug, test, review, refactor, build]
 timeout: 30m
 

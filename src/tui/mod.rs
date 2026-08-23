@@ -1,7 +1,7 @@
 //! The room view: Oryxa as an interactive terminal application.
 //!
-//! Running `oryxa` with no command lands here. If there is no server to talk
-//! to it starts one in-process against a durable local event file, so an
+//! Running `oryxa --terminal` lands here. If there is no server to talk to it
+//! starts one in-process against a durable local event file, so an
 //! installed binary is useful on a machine with nothing else set up. Pointing
 //! it at a server with `--server` makes it an ordinary API client instead, and
 //! then it is the same view over someone else's rooms.

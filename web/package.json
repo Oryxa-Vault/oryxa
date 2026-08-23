@@ -1,0 +1,21 @@
+{
+  "name": "@oryxa/viewer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build/build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "19.2.5",
+    "react-dom": "19.2.5"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "terser-webpack-plugin": "5.5.0",
+    "typescript": "6.0.3",
+    "webpack": "5.106.2"
+  }
+}

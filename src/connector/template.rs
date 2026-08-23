@@ -127,7 +127,28 @@ impl RenderContext {
 
     pub fn render(&self, value: &Value) -> Value {
         match value {
-            Value::String(value) => Value::String(self.render_string(value)),
+            Value::String(value) => {
+                // A value that is exactly one placeholder resolves to its
+                // natural type: if what it names parses as JSON, keep the
+                // structure instead of splicing it into a quoted string.
+                // This is how an object or list travels through a body —
+                // `icp: "{{context.icp}}"` stays an object, not text.
+                let trimmed = value.trim();
+                if trimmed.len() >= 4
+                    && trimmed.starts_with("{{")
+                    && trimmed.ends_with("}}")
+                    && !trimmed[2..trimmed.len() - 2].contains("{{")
+                {
+                    let name = trimmed[2..trimmed.len() - 2].trim();
+                    if let Some(raw) = self.lookup(name) {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(raw.trim()) {
+                            return parsed;
+                        }
+                        return Value::String(raw);
+                    }
+                }
+                Value::String(self.render_string(value))
+            }
             Value::Array(values) => {
                 Value::Array(values.iter().map(|value| self.render(value)).collect())
             }
@@ -232,6 +253,36 @@ mod tests {
         assert_eq!(
             context.render(&json!({"message": {"text": "{{input}}"}})),
             json!({"message": {"text": "hello"}})
+        );
+    }
+
+    #[test]
+    fn whole_placeholder_keeps_json_structure() {
+        let context = RenderContext {
+            context: ContextView {
+                keys: BTreeMap::from([
+                    ("icp".into(), r#"{"industries":["saas"]}"#.into()),
+                    ("leads".into(), "[1,2]".into()),
+                    ("prose".into(), "just words".into()),
+                    ("blank".into(), String::new()),
+                ]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            context.render(&json!({"icp": "{{context.icp}}", "n": "{{context.leads}}"})),
+            json!({"icp": {"industries": ["saas"]}, "n": [1, 2]})
+        );
+        // non-JSON and missing keys stay strings, as before
+        assert_eq!(
+            context.render(&json!({"a": "{{context.prose}}", "b": "{{context.blank}}"})),
+            json!({"a": "just words", "b": ""})
+        );
+        // embedded placeholders still splice as text
+        assert_eq!(
+            context.render(&json!({"t": "icp={{context.icp}}"})),
+            json!({"t": r#"icp={"industries":["saas"]}"#})
         );
     }
 

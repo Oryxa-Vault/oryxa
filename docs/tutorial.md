@@ -22,12 +22,15 @@ should not stay this way outside your laptop:
   ├─ store       postgres — postgres://oryxa:****@postgres:5432/oryxa
   ├─ auth        none — anyone who can reach :8080 has full access
   ├─ identity    self-declared — the log records claims, not people
-  └─ connectors  4 loaded from /connectors
+  ├─ connectors  4 available
+  ├─ discovered  0 built in
+  └─ configured  4 from /connectors
 ```
 
-No Docker? `cargo run --bin oryxa -- serve` gets you the same thing with an
-in-memory log, and `cargo run --bin oryxa` opens the room view instead of the
-browser — it starts its own runtime, with a log that survives the restart.
+No Docker? `cargo run --bin oryxa` starts its own durable runtime and opens this
+viewer in your browser. Keep the command running; refreshes reconnect, and the
+event log survives a stop and restart. `cargo run --bin oryxa -- --terminal`
+opens the terminal room view instead.
 
 ---
 

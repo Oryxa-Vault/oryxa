@@ -63,8 +63,11 @@ Full reference: [docs/integrating.md](docs/integrating.md).
 ## 3. What is built
 
 **Connectors.** Declarative HTTP specs with variables, path selectors, `when:`
-gates and declared capabilities. `oryxa check` probes one with a real turn and
-warns about the ways a connector can pass while being quietly wrong.
+gates and declared capabilities. Trusted top-level ACP specs are also compiled
+into the release binary and discovered only when their declared executable is
+on `PATH`; no process runs during discovery. Operator connector files load
+afterward and override built-in names. `oryxa check` probes one with a real turn
+and warns about the ways a connector can pass while being quietly wrong.
 
 **ACP coding-agent lanes.** ACP v1 over stdio is a first-class local transport.
 Each room-agent lane owns one long-lived subprocess and one ACP session. The
@@ -73,9 +76,10 @@ sends protocol cancellation, closes the child with the room, and records the
 session ID so restart rehydration can use `session/load`. The protected HTTP shim
 remains the fallback for command agents without ACP.
 
-ACP process configuration is accepted only from files loaded by the operator.
-Even `--allow-private-agents` does not permit a runtime API registration to name
-a command. Client filesystem and terminal capabilities are not advertised yet.
+ACP process configuration is accepted only from files loaded by the operator or
+trusted definitions compiled into the operator-installed binary. Even
+`--allow-private-agents` does not permit a runtime API registration to name a
+command. Client filesystem and terminal capabilities are not advertised yet.
 Permission requests are brokered by whoever is in the room: the room view puts
 the agent's own options in front of the person and answers the waiting lane,
 `oryxa approve` does the same from a script, and an unanswered request is
@@ -132,6 +136,21 @@ happened with the vendor" is for Arsh rather than for whichever agent declared
 "vendor". And acknowledgements wake nobody, because "ok" and "thanks" are most of
 what gets typed and each was costing one model call per agent. Measured on seven
 live agents over nineteen messages: 35 model calls instead of 133.
+
+**Explicit agent handoffs.** A connector may declare `agent_routing` and teach
+its agent one control line at the end of an answer: `NEXT: @agent-name`, with as
+many room agents as should act next, optional `@user`, or `NEXT: none`. Only that
+last line is parsed; ordinary mentions are inert. Unknown, ambiguous and self
+targets reject the whole handoff, repeated names are deduped, and a hard
+eight-hop ceiling plus the existing turn budgets stop loops. The raw output is
+still recorded whole. The line is omitted only from the derived shared-context
+write, so control syntax does not become tomorrow's finding.
+
+This does not make the core an agent orchestrator. The connector opts in, the
+agent explicitly names the participants, and Oryxa performs a typed room-routing
+request without choosing goals, roles or content. A replaying reactor derives
+targeted `input.submitted` and `attention.requested` events from the durable
+`turn.finished` event; broadcast is only a low-latency nudge, never the truth.
 
 **Rollup.** What falls off the render bound is summarised rather than merely
 counted, by a connector named with `-summariser`. The constraint that shapes it:
@@ -216,9 +235,10 @@ clients; the viewer exchanges it for an HttpOnly cookie because `EventSource`
 cannot set headers and the stream needs authenticating too. Off by default, and
 the server says so at startup.
 
-**CLI.** `serve`, `check`, the room commands, and the room view `oryxa` opens
-with no command at all. Graceful shutdown on SIGTERM, so a restart drains rather
-than manufacturing turns whose outcome is unknown.
+**CLI.** `serve`, `check`, the room commands, and the embedded browser viewer
+`oryxa` opens with no command at all. `oryxa --terminal` opens the terminal room
+view. Graceful shutdown on SIGTERM, so a restart drains rather than
+manufacturing turns whose outcome is unknown.
 15MB scratch image.
 
 **Command-line agents.** A coding agent with no HTTP surface —
@@ -562,11 +582,13 @@ requests the room answers, rather than a second service on a port with a shared
 token in front of it. The Go client package is gone too. `/v1` and
 `openapi.yaml` were always the contract, and now they are the only one.
 
-### The terminal path
+### The local viewer path
 
-The first product on the API is the room view: `oryxa` with no command. It is
-the same binary as the server and the same one a script calls, which is what
-makes a single installer honest — there is nothing else to fetch.
+The first product on the API is the embedded viewer: `oryxa` with no command
+starts or joins the runtime and opens it in the browser; `oryxa --terminal`
+opens the terminal surface. Both are in the same binary as the server and the
+same one a script calls, which is what makes a single installer honest — there
+is nothing else to fetch.
 
 It was going to be a native macOS application. That was the wrong first product
 for this API, for reasons worth writing down rather than rediscovering:
@@ -586,11 +608,11 @@ for this API, for reasons worth writing down rather than rediscovering:
 
 What the app was going to own that a terminal must still own, and now does:
 supervising a local runtime so there is nothing to install alongside it,
-persisting rooms across restarts, and brokering ACP permission requests with the
-agent's exact options. What it was going to own that is now deliberately not
-built: coding-tool discovery, editor handoff, and Keychain. Connectors are files
-an operator writes, room secrets are a 0600 file in the user's config directory,
-and discovering an installed tool is a thing a person does once.
+persisting rooms across restarts, brokering ACP permission requests with the
+agent's exact options, and discovering shipped ACP connectors by checking their
+declared executable without launching it. Operator files still extend or
+override that catalog. What remains deliberately unbuilt is editor handoff and
+Keychain. Room secrets are a 0600 file in the user's config directory.
 
 The interface direction that survives is the boundary language: every failure
 names the boundary it came from — runtime, connector, shim, tool, network — and

@@ -536,6 +536,24 @@ impl App {
                 room.running.remove(&event.turn);
                 room.note(format!("{} cancelled", event.actor));
             }
+            "attention.requested" => {
+                let agents = data["agents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|agent| agent.as_str())
+                    .collect::<Vec<_>>();
+                let alongside = if agents.is_empty() {
+                    String::new()
+                } else {
+                    format!(" while {} continue", agents.join(", "))
+                };
+                room.note(format!("{} requested the person{alongside}", event.actor));
+            }
+            "reaction.rejected" => {
+                let error = data["error"].as_str().unwrap_or_default();
+                room.note(format!("{} handoff stopped: {error}", event.actor));
+            }
             "interaction.requested" | "interaction.resolved" | "interaction.cancel_requested" => {
                 let id = room.id.clone();
                 self.load_interactions(id);

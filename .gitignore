@@ -4,6 +4,7 @@
 /dist/
 /target/
 *.exe
+/web/node_modules/
 
 # Local state
 *.db
@@ -56,3 +57,9 @@ docker-compose.override.yml
 recording/node_modules/
 recording/out/
 recording/final/
+
+# Scratch: saved brand pages the viewer's SVG paths were traced from, and
+# deck tooling output. Neither is source; both are large.
+/claude-logo.html
+/gpt-logo.html
+/.deck-ref*/

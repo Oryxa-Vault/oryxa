@@ -4,8 +4,11 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use oryxa::{
     acp_server,
-    cli::commands::{self, ServerOptions},
-    connector::{Executor, Registry, RenderContext},
+    cli::{
+        commands::{self, ServerOptions},
+        launcher,
+    },
+    connector::{DiscoveryReport, Executor, Registry, RenderContext},
     runtime::{Config, Runtime, attach_or_start},
     session::who_wakes,
     tui,
@@ -16,8 +19,8 @@ use oryxa::{
     name = "oryxa",
     version,
     about = "Many people, many agents, one room",
-    // Run with no command and you get the room view. That is the product; the
-    // subcommands below are the same thing for a script.
+    // Run with no command and the embedded browser viewer opens. The
+    // subcommands below are the same room and API for a terminal or script.
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -27,8 +30,10 @@ struct Cli {
     /// Applies to a runtime this starts, not to one it attaches to.
     #[arg(short = 'e', long, env = "ORYXA_EXPRESS", default_value_t = false)]
     express: bool,
-    /// Show the welcome screen again — what the keys are, and what a room can
-    /// do to this machine.
+    /// Use the terminal room view instead of opening the browser.
+    #[arg(long, alias = "tui", default_value_t = false)]
+    terminal: bool,
+    /// Show the terminal welcome screen again.
     #[arg(long, default_value_t = false)]
     welcome: bool,
     /// The directory rooms opened here work in, and where their agents may
@@ -43,7 +48,7 @@ struct Cli {
 enum Command {
     /// Run the API and embedded viewer.
     Serve(Serve),
-    /// List connector files.
+    /// List discovered and configured connectors.
     Agents(ConnectorOptions),
     /// Show where one connector resolves.
     Which(Which),
@@ -285,7 +290,10 @@ fn speaker() -> String {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        None => tui::run(cli.options, cli.express, cli.welcome, cli.workspace).await,
+        None if cli.terminal => {
+            tui::run(cli.options, cli.express, cli.welcome, cli.workspace).await
+        }
+        None => launcher::run(cli.options, cli.express, cli.workspace).await,
         Some(Command::Serve(options)) => serve(options).await,
         Some(Command::Agents(options)) => agents(options),
         Some(Command::Which(options)) => which(options),
@@ -340,12 +348,15 @@ async fn main() -> Result<()> {
     }
 }
 
-fn load_registry(path: &PathBuf) -> Result<Registry> {
+fn load_registry(path: &PathBuf) -> Result<(Registry, DiscoveryReport)> {
     let registry = Registry::new();
+    let discovery = registry
+        .discover_builtins()
+        .context("discovering built-in connectors")?;
     registry
         .load_dir(path)
         .with_context(|| format!("loading connectors from {}", path.display()))?;
-    Ok(registry)
+    Ok((registry, discovery))
 }
 
 async fn serve(options: Serve) -> Result<()> {
@@ -384,9 +395,14 @@ async fn serve(options: Serve) -> Result<()> {
     if started.express {
         println!("  ├─ express     ON — every permission granted without asking");
     }
+    println!("  ├─ connectors  {} available", started.connectors);
     println!(
-        "  └─ connectors  {} loaded from {}\n",
-        started.connectors,
+        "  ├─ discovered  {} built in",
+        started.discovered_connectors
+    );
+    println!(
+        "  └─ configured  {} from {}\n",
+        started.file_connectors,
         connectors.display()
     );
     if started.restored_agents > 0 || started.restored_sessions > 0 {
@@ -455,17 +471,30 @@ async fn acp(args: Acp) -> Result<()> {
 }
 
 fn agents(options: ConnectorOptions) -> Result<()> {
-    let registry = load_registry(&options.connectors)?;
+    let (registry, discovery) = load_registry(&options.connectors)?;
     let specs = registry.list();
     if options.json {
         let specs = specs
             .into_iter()
-            .map(|spec| (*spec).clone())
-            .collect::<Vec<_>>();
+            .map(|spec| -> Result<serde_json::Value> {
+                let mut value = serde_json::to_value(&*spec)?;
+                value
+                    .as_object_mut()
+                    .expect("a connector serializes as an object")
+                    .insert(
+                        "origin".into(),
+                        serde_json::Value::String(spec.origin.as_str().into()),
+                    );
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>>>()?;
         println!("{}", serde_json::to_string_pretty(&specs)?);
         return Ok(());
     }
-    println!("\n  {:<14} {:<44} CAPABILITIES", "AGENT", "TRANSPORT");
+    println!(
+        "\n  {:<19} {:<10} {:<40} CAPABILITIES",
+        "AGENT", "SOURCE", "TRANSPORT"
+    );
     for spec in specs {
         let transport = if let Some(acp) = &spec.acp {
             format!("ACP stdio · {}", acp.command)
@@ -481,15 +510,44 @@ fn agents(options: ConnectorOptions) -> Result<()> {
         } else {
             spec.capabilities.join(",")
         };
-        println!("  {:<14} {:<44} {}", spec.name, transport, capabilities);
+        println!(
+            "  {:<19} {:<10} {:<40} {}",
+            spec.name,
+            spec.origin.as_str(),
+            transport,
+            capabilities
+        );
+    }
+    let missing = discovery
+        .agents
+        .iter()
+        .filter(|status| !status.available)
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        println!("\n  Not discovered:");
+        for status in missing {
+            println!(
+                "  {:<19} missing executable {}",
+                status.name, status.command
+            );
+        }
     }
     println!();
     Ok(())
 }
 
 fn which(options: Which) -> Result<()> {
-    let registry = load_registry(&options.options.connectors)?;
+    let (registry, discovery) = load_registry(&options.options.connectors)?;
     let Some(spec) = registry.get(&options.name) else {
+        if let Some(status) = discovery.get(&options.name)
+            && !status.available
+        {
+            bail!(
+                "built-in connector {:?} was not discovered: executable {:?} is not on PATH",
+                options.name,
+                status.command
+            )
+        }
         bail!("no connector named {:?}", options.name)
     };
     let resolved = RenderContext {
@@ -503,10 +561,12 @@ fn which(options: Which) -> Result<()> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "name": spec.name, "base": spec.base, "resolved": resolved,
                 "acp": spec.acp, "vars": spec.vars, "capabilities": spec.capabilities,
+                "origin": spec.origin.as_str(),
             }))?
         );
     } else {
         println!("\n  {}\n", spec.name);
+        println!("  {:<12} {}", "source", spec.origin.as_str());
         if let Some(acp) = &spec.acp {
             let render = RenderContext {
                 vars: spec.vars.clone(),
@@ -576,8 +636,17 @@ fn which(options: Which) -> Result<()> {
 }
 
 async fn check(options: Check) -> Result<()> {
-    let registry = load_registry(&options.options.connectors)?;
+    let (registry, discovery) = load_registry(&options.options.connectors)?;
     let Some(spec) = registry.get(&options.name) else {
+        if let Some(status) = discovery.get(&options.name)
+            && !status.available
+        {
+            bail!(
+                "built-in connector {:?} was not discovered: executable {:?} is not on PATH",
+                options.name,
+                status.command
+            )
+        }
         bail!("no connector named {:?}", options.name)
     };
     let result = Executor::new().check(&spec, &options.probe).await;
@@ -621,7 +690,7 @@ async fn check(options: Check) -> Result<()> {
 }
 
 fn wake(options: Wake) -> Result<()> {
-    let registry = load_registry(&options.options.connectors)?;
+    let (registry, _) = load_registry(&options.options.connectors)?;
     let agents = if options.agents.is_empty() {
         registry
             .list()

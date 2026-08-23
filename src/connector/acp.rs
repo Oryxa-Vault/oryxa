@@ -260,6 +260,7 @@ async fn spawn_lane(
     }
 
     let command = context.render_string(&acp.command);
+    let named_command = command.clone();
     let args = acp
         .args
         .iter()
@@ -279,7 +280,7 @@ async fn spawn_lane(
     let ready = Arc::new(StdMutex::new(Some(ready_tx)));
     let ready_for_task = ready.clone();
 
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let result = run_lane(
             config,
             cwd,
@@ -310,9 +311,23 @@ async fn spawn_lane(
         }
     });
 
-    let (session_id, capabilities) = ready_rx
-        .await
-        .context("ACP lane stopped during startup")??;
+    // A subprocess that launches but never completes initialize — a wedged
+    // binary, an auth prompt nobody can see — would otherwise hold this lane
+    // slot forever while every later turn queues behind it. The spec's own
+    // timeout governs when one is declared; the fallback ceiling stays
+    // generous because a cold adapter download can legitimately take a while.
+    let startup = spec.timeout_duration().min(Duration::from_secs(120));
+    let (session_id, capabilities) = match tokio::time::timeout(startup, ready_rx).await {
+        Ok(result) => result.context("ACP lane stopped during startup")??,
+        Err(_) => {
+            task.abort();
+            bail!(
+                "ACP agent {named_command:?} did not finish starting within {}s in {rendered:?}. \
+                 Check that the command speaks ACP and needs no interactive sign-in.",
+                startup.as_secs()
+            );
+        }
+    };
     Ok(LaneClient {
         session_id,
         capabilities,
@@ -626,4 +641,54 @@ fn acp_internal(message: String) -> AcpError {
     let mut error = AcpError::internal_error();
     error.message = message;
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::super::{AcpSpec, Step};
+    use super::*;
+
+    fn acp_spec(command: &str, args: &[&str], timeout: &str) -> Spec {
+        Spec {
+            name: "acp-test".into(),
+            base: String::new(),
+            acp: Some(AcpSpec {
+                command: command.into(),
+                args: args.iter().map(|argument| argument.to_string()).collect(),
+                env: BTreeMap::new(),
+                cwd: "/tmp".into(),
+                prompt: String::new(),
+            }),
+            headers: BTreeMap::new(),
+            vars: BTreeMap::new(),
+            capabilities: Vec::new(),
+            interests: Vec::new(),
+            timeout: timeout.into(),
+            open: None,
+            turn: Step::default(),
+            context: Vec::new(),
+            origin: super::super::Origin::File,
+        }
+    }
+
+    /// A process that launches and then says nothing — wedged binary, an auth
+    /// prompt nobody can see — must fail the lane after the startup window
+    /// instead of holding the slot open with every later turn queued behind it.
+    #[tokio::test]
+    async fn a_lane_that_never_initializes_times_out() {
+        let spec = acp_spec("/bin/sleep", &["30"], "1s");
+        let started = Instant::now();
+        let error = AcpExecutor::default()
+            .open(&spec, &RenderContext::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("did not finish starting"));
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "startup timeout should fire near the declared 1s, took {:?}",
+            started.elapsed()
+        );
+    }
 }

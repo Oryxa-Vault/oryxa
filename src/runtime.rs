@@ -140,6 +140,8 @@ pub struct Runtime {
     pub addr: SocketAddr,
     pub express: bool,
     pub connectors: usize,
+    pub discovered_connectors: usize,
+    pub file_connectors: usize,
     pub restored_agents: usize,
     pub restored_sessions: usize,
     pub reset_streams: usize,
@@ -150,7 +152,11 @@ pub struct Runtime {
 impl Runtime {
     pub async fn bind(config: Config) -> Result<Self> {
         let registry = Registry::new();
-        registry
+        let discovered_connectors = registry
+            .discover_builtins()
+            .context("discover built-in connectors")?
+            .discovered();
+        let file_connectors = registry
             .load_dir(&config.connectors)
             .with_context(|| format!("loading connectors from {}", config.connectors.display()))?;
 
@@ -204,6 +210,7 @@ impl Runtime {
         state.token = config.token;
         state.admin_token = config.admin_token;
         state.trust_header = config.trust_header;
+        crate::reaction::start(state.clone());
 
         let listener = TcpListener::bind(config.addr)
             .await
@@ -212,6 +219,8 @@ impl Runtime {
             addr: listener.local_addr()?,
             express: config.express,
             connectors,
+            discovered_connectors,
+            file_connectors,
             restored_agents,
             restored_sessions,
             reset_streams,

@@ -9,6 +9,7 @@ pub mod api;
 pub mod cli;
 pub mod connector;
 pub mod events;
+pub(crate) mod reaction;
 pub mod runtime;
 pub mod session;
 pub mod sharedctx;

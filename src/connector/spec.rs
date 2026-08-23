@@ -14,13 +14,26 @@ pub const SOURCE_TEXT: &str = "$text";
 
 /// Where a connector came from. Public API connectors are restricted to public
 /// destinations; private API connectors may reach private networks, but only
-/// file connectors are trusted to name local processes.
+/// connector files and definitions compiled into the operator-installed binary
+/// are trusted to name local processes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Origin {
     #[default]
     File,
+    Builtin,
     Api,
     ApiPrivate,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Builtin => "built-in",
+            Self::Api => "api",
+            Self::ApiPrivate => "private api",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -126,6 +139,14 @@ pub struct ContextRule {
     pub pin: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last: bool,
+    /// Store the selected node as JSON instead of flattened text.
+    ///
+    /// The selector flattens arrays into separate strings, which is right for
+    /// prose and wrong for structure: a stage publishing `[leads]` for the next
+    /// stage to consume needs the array to survive as one value. With this set,
+    /// the whole node at `from` is serialized as a single JSON string.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub json: bool,
 }
 
 impl ContextRule {
@@ -179,7 +200,7 @@ impl Spec {
             _ => {}
         }
         if let Some(acp) = &self.acp {
-            if self.origin != Origin::File {
+            if !matches!(self.origin, Origin::File | Origin::Builtin) {
                 return Err(SpecError::Invalid(
                     "ACP commands are only allowed in operator-controlled connector files".into(),
                 ));
@@ -500,6 +521,8 @@ capabilities: [streaming]
         assert!(spec.base.is_empty());
 
         let mut from_api = spec;
+        from_api.origin = Origin::Builtin;
+        assert!(from_api.validate().is_ok());
         from_api.origin = Origin::Api;
         assert!(
             from_api

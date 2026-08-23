@@ -20,7 +20,9 @@ use crate::{
     sharedctx::{self, ContextError},
 };
 
-use super::{Author, Input, State, Summary, Turn, TurnState, View, model::short_id, who_wakes};
+use super::{
+    Author, Input, State, Summary, Turn, TurnState, View, model::short_id, parse_route, who_wakes,
+};
 
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -373,6 +375,47 @@ impl Manager {
         text: &str,
         to: &[String],
     ) -> Result<Input, SessionError> {
+        self.submit_routed(id, author, text, to, "", "", 0).await
+    }
+
+    pub(crate) async fn relay(
+        &self,
+        id: &str,
+        from: &str,
+        to: &[String],
+        run: &str,
+        cause: &str,
+        hop: usize,
+    ) -> Result<Input, SessionError> {
+        let text = format!(
+            "{from} requested your response. Read the latest room findings and continue the discussion before choosing who, if anyone, acts next."
+        );
+        self.submit_routed(
+            id,
+            Author {
+                name: "oryxa".into(),
+                source: "reaction".into(),
+            },
+            &text,
+            to,
+            run,
+            cause,
+            hop,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn submit_routed(
+        &self,
+        id: &str,
+        author: Author,
+        text: &str,
+        to: &[String],
+        run: &str,
+        cause: &str,
+        hop: usize,
+    ) -> Result<Input, SessionError> {
         let session = self.session(id).await?;
         if *session.state.read().await == State::Closed {
             return Err(SessionError::Closed);
@@ -393,6 +436,9 @@ impl Manager {
             to: to.to_vec(),
             wake: decision.agents,
             why: decision.why,
+            run: run.to_owned(),
+            cause: cause.to_owned(),
+            hop,
             withdrawn: false,
         };
         let appended = self
@@ -410,6 +456,9 @@ impl Manager {
                     "wake": input.wake,
                     "why": input.why,
                     "source": input.source,
+                    "run": input.run,
+                    "cause": input.cause,
+                    "hop": input.hop,
                 })),
             )
             .await;
@@ -1076,6 +1125,10 @@ impl Manager {
             Ok(()) => {
                 turn.state = TurnState::Done;
                 turn.output = output.clone();
+                let route = spec.has("agent_routing").then(|| parse_route(&output));
+                let context_output = route
+                    .as_ref()
+                    .map_or(output.as_str(), |parsed| parsed.content.as_str());
                 // Before `turn.finished`, not after. Everything downstream
                 // treats that event as "this turn is done" and acts on it: the
                 // room view, `send --follow`, the editor seat. Writing what the
@@ -1083,8 +1136,17 @@ impl Manager {
                 // turn ends is answered against the context of the turn before
                 // it — which reads as an agent that cannot see what the agent
                 // beside it just said, intermittently.
-                self.apply_context_rules(&session.id, &spec, &lane.agent, &output, &raw)
+                self.apply_context_rules(&session.id, &spec, &lane.agent, context_output, &raw)
                     .await;
+                let mut finished = json!({"chars": output.len()});
+                if let Some(parsed) = &route {
+                    if let Some(directive) = &parsed.directive {
+                        finished["route"] = json!(directive);
+                    }
+                    if let Some(error) = &parsed.error {
+                        finished["route_error"] = json!(error);
+                    }
+                }
                 let _ = self
                     .events
                     .append(
@@ -1092,9 +1154,12 @@ impl Manager {
                         "turn.finished",
                         &lane.agent,
                         &turn.id,
-                        Some(json!({"chars": output.len()})),
+                        Some(finished),
                     )
                     .await;
+                // A route-only response is control rather than shared context,
+                // but it is still a valid agent response. Only the raw answer
+                // decides whether the turn was actually empty.
                 if output.trim().is_empty() {
                     let _ = self.events.append(&session.id, "turn.empty", &lane.agent, &turn.id, Some(json!({"parts": raw.len(), "reason": "the agent sent no readable text"}))).await;
                 }
@@ -1214,6 +1279,43 @@ impl Manager {
         chunks: &[Value],
     ) {
         for rule in &spec.context {
+            if rule.json {
+                let value = rule_json_value(rule, chunks);
+                let write = match value {
+                    Some(value) => self.set_context(id, &rule.key, agent, &value, -1).await,
+                    None => continue,
+                };
+                match write {
+                    Ok(entry) if rule.pin && !entry.pinned => {
+                        if let Err(error) = self.pin_context(id, &rule.key, agent, true).await {
+                            let _ = self
+                                .events
+                                .append(
+                                    id,
+                                    "context.rejected",
+                                    agent,
+                                    "",
+                                    Some(json!({"key": rule.key, "error": error.to_string()})),
+                                )
+                                .await;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = self
+                            .events
+                            .append(
+                                id,
+                                "context.rejected",
+                                agent,
+                                "",
+                                Some(json!({"key": rule.key, "error": error.to_string()})),
+                            )
+                            .await;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             let values = rule_values(rule, output, chunks);
             if values.is_empty() {
                 continue;
@@ -1412,6 +1514,12 @@ struct FoldData {
     #[serde(default)]
     why: String,
     #[serde(default)]
+    run: String,
+    #[serde(default)]
+    cause: String,
+    #[serde(default)]
+    hop: usize,
+    #[serde(default)]
     inputs: Vec<String>,
     #[serde(default)]
     secret_sha256: String,
@@ -1491,6 +1599,9 @@ async fn rebuild_session(
                     to: data.to,
                     wake: data.wake,
                     why: data.why,
+                    run: data.run,
+                    cause: data.cause,
+                    hop: data.hop,
                     withdrawn: false,
                 });
             }
@@ -1652,6 +1763,22 @@ fn rule_values(rule: &ContextRule, output: &str, chunks: &[Value]) -> Vec<String
         values = values.split_off(values.len() - 1);
     }
     values
+}
+
+/// The whole node at `from`, serialized — the `json: true` write path. Like
+/// `kind: value` it keeps one value; unlike flattened text it preserves
+/// structure, so the next stage can consume an array as an array.
+fn rule_json_value(rule: &ContextRule, chunks: &[Value]) -> Option<String> {
+    if rule.from_text() {
+        return None;
+    }
+    let mut nodes = chunks
+        .iter()
+        .filter(|chunk| rule.when.is_empty() || crate::connector::matches(chunk, &rule.when))
+        .flat_map(|chunk| crate::connector::select_nodes(chunk, &rule.from))
+        .collect::<Vec<_>>();
+    let node = nodes.pop()?;
+    serde_json::to_string(&node).ok().filter(|s| !s.is_empty())
 }
 
 fn context_snapshot(store: &sharedctx::Store, refs: &[String]) -> (ContextView, Value) {
@@ -1877,6 +2004,9 @@ mod tests {
             to: vec!["a".into()],
             wake: vec!["a".into()],
             why: "addressed".into(),
+            run: String::new(),
+            cause: String::new(),
+            hop: 0,
             withdrawn: false,
         };
         let turn = Turn::new("a", vec![input]);

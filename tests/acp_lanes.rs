@@ -48,7 +48,11 @@ fn permission_spec(name: &str) -> Spec {
 }
 
 async fn wait_history(manager: &Manager, id: &str, wanted: usize) -> Vec<Turn> {
-    for _ in 0..300 {
+    // Several cancellation tests deliberately run a 3s mock turn. A 3s poll
+    // deadline makes the assertion race the behavior it is waiting for under
+    // ordinary scheduler load, so leave enough margin to diagnose the turn
+    // rather than the test machine.
+    for _ in 0..500 {
         let history = manager.view(id).await.unwrap().history;
         if history.len() >= wanted {
             return history;

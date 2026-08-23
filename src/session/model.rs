@@ -29,8 +29,20 @@ pub struct Input {
     pub wake: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
+    /// The bounded agent-to-agent discussion this input belongs to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
+    /// The turn whose routing directive caused this input.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cause: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hop: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withdrawn: bool,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -149,6 +161,9 @@ mod tests {
             to: Vec::new(),
             wake: vec!["a".into()],
             why: String::new(),
+            run: String::new(),
+            cause: String::new(),
+            hop: 0,
             withdrawn: false,
         };
         assert_eq!(render_inputs(&[input("alice", "hello")]), "hello");
