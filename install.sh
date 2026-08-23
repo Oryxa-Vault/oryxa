@@ -8,8 +8,12 @@
 # involved, and it never asks for sudo — if it cannot write where it is pointed,
 # it says so and stops rather than escalating.
 #
+# On a terminal it then starts Oryxa, which opens the room view in your browser.
+# Piped into a script, a Dockerfile or CI it installs and stops.
+#
 #   ORYXA_VERSION   install this tag instead of the latest release
 #   ORYXA_BIN_DIR   install here instead of ~/.local/bin
+#   ORYXA_NO_LAUNCH install only; do not start it
 set -eu
 
 REPO="Oryxa-Vault/oryxa"
@@ -63,6 +67,32 @@ main() {
             ;;
     esac
     say ""
+
+    launch "$dir"
+}
+
+# Start it, so one command gets you a room in a browser rather than a binary on
+# disk and a second thing to remember.
+#
+# Three ways this must not fire. A pipeline into `sh` leaves *stdin* on the
+# pipe, so a launched program that reads the terminal would consume the rest of
+# this script — hence `< /dev/tty`, and no launch at all when there is no
+# terminal to reconnect to. That last case is the common one: a Dockerfile, a
+# CI step or a provisioning script wants the binary and nothing else, and
+# starting a foreground server there would hang the build.
+#
+# `exec` rather than a call: Ctrl-C should stop Oryxa, not drop back into an
+# installer that has nothing left to do.
+launch() {
+    dir=$1
+    [ -z "${ORYXA_NO_LAUNCH:-}" ] || return 0
+    [ -t 1 ] || return 0
+    [ -e /dev/tty ] || return 0
+
+    say "  starting oryxa — the room view opens in your browser"
+    say "  stop it with Ctrl-C; run 'oryxa' again to come back"
+    say ""
+    exec "$dir/$BIN" < /dev/tty
 }
 
 # The release asset names, which are Rust target triples.

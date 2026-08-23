@@ -8,6 +8,12 @@ One binary, for the browser viewer, terminal room view, and scripts. It goes in 
 checked against the published checksums before it is installed, and asks for no
 privileges. From a clone: `cargo install --path . --bin oryxa`.
 
+On a terminal the installer then starts Oryxa, so that one line ends with a room
+open in your browser rather than a binary on disk. It does not start anything
+when there is no terminal to open a browser from — a Dockerfile, a CI step, a
+provisioning script — and `ORYXA_NO_LAUNCH=1` opts out anywhere else.
+`ORYXA_VERSION` installs a specific tag; `ORYXA_BIN_DIR` installs elsewhere.
+
 > The binary discovers its shipped local ACP connectors when their executable is
 > on `PATH`; it does not run them during discovery. Every command then reads
 > `./connectors` unless you say otherwise. Files there, in the directory passed

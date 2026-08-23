@@ -60,9 +60,14 @@ cargo --version
 ```
 
 If there is no cargo, stop and tell the user: either install Rust, or install
-the released binary with `curl -fsSL https://oryxa.in/install.sh | sh` and skip
-to Task B. Everything below builds from source, which is what you want when the
+the released binary with
+`curl -fsSL https://oryxa.in/install.sh | ORYXA_NO_LAUNCH=1 sh` and skip to
+Task B. Everything below builds from source, which is what you want when the
 work is on the core.
+
+`ORYXA_NO_LAUNCH=1` matters for you specifically. Without it the installer
+starts Oryxa in the foreground on a terminal, which is right for a person and
+wrong for you — you would wait on a server that never exits.
 
 **Step 2.** Work from a clone.
 

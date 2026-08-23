@@ -8,7 +8,7 @@ Oryxa lets teams connect independent HTTP or ACP agents without moving those age
 
 - [Oryxa website](https://oryxa.in/): Product overview, architecture and quickstart
 - [Source repository](https://github.com/Oryxa-Vault/oryxa): Source code, examples and releases
-- [Install script](https://oryxa.in/install.sh): Installer for supported Linux and macOS systems
+- [Install script](https://oryxa.in/install.sh): One-command installer for Linux and macOS; on a terminal it also starts Oryxa and opens the room view in a browser
 - [Tutorial](https://github.com/Oryxa-Vault/oryxa/blob/main/docs/tutorial.md): Run Oryxa and connect an agent end to end
 
 ## Build with Oryxa

@@ -23,13 +23,18 @@ again by hand.*
 
 ```bash
 curl -fsSL https://oryxa.in/install.sh | sh
-oryxa
 ```
 
-`oryxa` starts the local runtime and opens its viewer in your browser: your
-rooms, the transcript live as several agents answer at once, and a box to talk
-to them. Keep it running while the tab is open. Rooms are restored from the
-event log after a restart. `oryxa --terminal` is the same thing in the terminal.
+One command: it installs the binary and starts it, and **the room view opens in
+your browser** — your rooms, the transcript live as several agents answer at
+once, and a box to talk to them. Ctrl-C stops it; `oryxa` brings it back.
+
+Rooms are restored from the event log after a restart, so nothing is lost when
+you do. `oryxa --terminal` is the same room in the terminal instead of a tab.
+
+Piped into CI, a Dockerfile or a provisioning script the installer stops after
+installing — there is no terminal to open a browser from. `ORYXA_NO_LAUNCH=1`
+does the same on purpose.
 
 A colleague can open the same room in a browser tab — the viewer is served at
 the same address as the API. `oryxa key <room> <name>` issues them a key that
@@ -95,8 +100,12 @@ why late join, replay and audit are one mechanism rather than three features.
 
 ## Status
 
-**v0.6, and a pilot.** Rooms, lanes and the log work. Names, flags and the shape
+**v0.7, and a pilot.** Rooms, lanes and the log work. Names, flags and the shape
 of a connector can still change between versions, so pin one if you build on it.
+
+New in this one: the room view is a real browser application rather than a page
+the server prints, the installer starts it for you, and three coding agents ship
+built in.
 
 Rooms can be closed and names can be proved, but **neither is on by default** —
 that is what keeps the quickstart two minutes, and none of it should be off

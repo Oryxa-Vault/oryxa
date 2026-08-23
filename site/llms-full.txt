@@ -28,10 +28,11 @@ The repository includes working connector examples for LangGraph, Google ADK, Py
 
 ## Install and try
 
-Install a released binary on supported Linux or macOS systems:
+Install a released binary on supported Linux or macOS systems. On a terminal the
+installer also starts Oryxa and the room view opens in a browser; in CI or a
+Dockerfile it installs and stops, as does ORYXA_NO_LAUNCH=1:
 
     curl -fsSL https://oryxa.in/install.sh | sh
-    oryxa
 
 For a source checkout with bundled stand-in agents:
 
