@@ -24,6 +24,7 @@
 !/connectors/mock-*.yaml
 !/connectors/langgraph.yaml
 !/connectors/adk.yaml
+!/connectors/openai-agents.yaml
 !/connectors/pydanticai.yaml
 !/connectors/crewai.yaml
 # The coding agents are ACP: they name a local command, so what may actually run
