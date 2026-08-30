@@ -1,0 +1,35 @@
+# OpenAI Agents SDK behind FastAPI — verified against a running server.
+#
+# The SDK ships no HTTP server, so the connector expects the same small wrapper
+# shape as the other Python framework examples: `/open` records a conversation
+# key, and `/stream` emits answer deltas as SSE frames.
+#
+# Verified on openai-agents 0.22.0 using Runner.run_streamed. Stream only
+# `response.output_text.delta` events; the final aggregated message repeats the
+# answer and must not be counted twice.
+name: openai-agents
+base: http://{{env.ORYXA_AGENT_HOST}}:5003
+timeout: 5m
+
+capabilities: [stream, multi_turn]
+
+open:
+  method: POST
+  path: /open
+  body:
+    conversation: "{{conversation}}"
+  capture:
+    handle: $.conversation
+
+turn:
+  method: POST
+  path: /stream
+  body:
+    input: "{{input}}"
+    conversation: "{{handle}}"
+  response:
+    format: sse
+    when: $.type == response.output_text.delta
+    text:
+      - $.delta
+    error: $.error
